@@ -455,10 +455,6 @@ class Entity {
   }
 
   async go(method, parameters = {}, config = {}) {
-    let stackTrace;
-    if (!config.originalErr) {
-      stackTrace = new e.ElectroError(e.ErrorCodes.AWSError);
-    }
     try {
       switch (method) {
         case MethodTypes.batchWrite:
@@ -472,9 +468,12 @@ class Entity {
           return await this.executeOperation(method, parameters, config);
       }
     } catch (err) {
-      if (config.originalErr || stackTrace === undefined) {
+      if (config.originalErr) {
         return Promise.reject(err);
       } else {
+        // Built on failure rather than before every call: capturing a stack
+        // for each successful read was a measurable share of a request's CPU.
+        const stackTrace = new e.ElectroError(e.ErrorCodes.AWSError);
         if (err.__isAWSError) {
           stackTrace.message = `Error thrown by DynamoDB client: "${err.message}" - For more detail on this error reference: https://electrodb.dev/en/reference/errors/#aws-error`;
           stackTrace.cause = err;
@@ -994,10 +993,6 @@ class Entity {
   }
 
   formatResponse(response, index, config = {}) {
-    let stackTrace;
-    if (!config.originalErr) {
-      stackTrace = new e.ElectroError(e.ErrorCodes.AWSError);
-    }
     try {
       let results = {};
       if (validations.isFunction(config.parse)) {
@@ -1063,13 +1058,11 @@ class Entity {
 
       return { data: results };
     } catch (err) {
-      if (
-        config.originalErr ||
-        stackTrace === undefined ||
-        err.isElectroError
-      ) {
+      if (config.originalErr || err.isElectroError) {
         throw err;
       } else {
+        // Built on failure, as in `go`: bulk reads format every item here.
+        const stackTrace = new e.ElectroError(e.ErrorCodes.AWSError);
         stackTrace.message = `Error thrown by DynamoDB client: "${err.message}" - For more detail on this error reference: https://electrodb.dev/en/reference/errors/#aws-error`;
         stackTrace.cause = err;
         throw stackTrace;
@@ -2312,10 +2305,13 @@ class Entity {
     // make this cleaner :(
     delete userDefinedParams.TableName;
 
+    // Each item's own parameters supply only its Key: the projection above is
+    // the batch's, so it is not built again for every item.
+    const keyConfig = { ...config, attributes: [] };
     let records = [];
     for (let itemState of state.subStates) {
       let method = itemState.query.method;
-      let params = this._params(itemState, config);
+      let params = this._params(itemState, keyConfig);
       if (method === MethodTypes.get) {
         let { Key } = params;
         records.push(Key);
